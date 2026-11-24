@@ -93,7 +93,7 @@ class Phase2ProtocolTest {
 
     @Test
     fun addRecordEnforcesLengthAndVersionAndLe() = runTest {
-        val processor = MCardApduProcessor(InMemoryCardStore())
+        val processor = MCardApduProcessor(InMemoryCardStore(basicInfoHex.hexToBytes()))
         val v1 = v1Hex.hexToBytes()
 
         // Missing Le byte returns 6700
@@ -102,8 +102,9 @@ class Phase2ProtocolTest {
         // Le byte not 0x00 returns 6700
         assertEquals("6700", processor.process(("801000001A" + v1Hex + "05").hexToBytes()).toHex())
 
-        // Non-zero P1/P2 returns 6A86
-        assertEquals("6A86", processor.process(("801001001A" + v1Hex + "00").hexToBytes()).toHex())
+        // P1 other than 00 or 01, or non-zero P2, returns 6A86
+        assertEquals("6A86", processor.process(("801002001A" + v1Hex + "00").hexToBytes()).toHex())
+        assertEquals("6A86", processor.process(("801000011A" + v1Hex + "00").hexToBytes()).toHex())
 
         // Lc = 0 returns 6700
         assertEquals("6700", processor.process("801000000000".hexToBytes()).toHex())
@@ -169,7 +170,7 @@ class Phase2ProtocolTest {
 
     @Test
     fun maximumRecordV4IsAccepted() = runTest {
-        val processor = MCardApduProcessor(InMemoryCardStore())
+        val processor = MCardApduProcessor(InMemoryCardStore(basicInfoHex.hexToBytes()))
 
         // Create 179-byte record blob matching V4
         val v4 = byteArrayOf(
@@ -191,13 +192,13 @@ class Phase2ProtocolTest {
 
     @Test
     fun evictionMaintainsTwentyRecordLimit() = runTest {
-        val store = InMemoryCardStore()
+        val store = InMemoryCardStore(basicInfoHex.hexToBytes())
         val processor = MCardApduProcessor(store)
 
-        // Add 25 unique records
+        // Add 25 unique records with P1 01 (drop the oldest when full)
         for (i in 1..25) {
             val blob = byteArrayOf(0x20.toByte(), i.toByte())
-            val cmd = byteArrayOf(0x80.toByte(), 0x10, 0, 0, blob.size.toByte()) + blob + byteArrayOf(0)
+            val cmd = byteArrayOf(0x80.toByte(), 0x10, 1, 0, blob.size.toByte()) + blob + byteArrayOf(0)
             processor.process(cmd)
         }
 
@@ -215,6 +216,12 @@ class Phase2ProtocolTest {
         assertEquals(25.toByte(), records[0][1])
         // Oldest retained record should have value 6 (1..5 evicted)
         assertEquals(6.toByte(), records[19][1])
+    }
+
+    @Test
+    fun addRecordNeedsBasicInfo() = runTest {
+        val processor = MCardApduProcessor(InMemoryCardStore())
+        assertEquals("6985", processor.process(("801000001A" + v1Hex + "00").hexToBytes()).toHex())
     }
 
     private class InMemoryCardStore(initial: ByteArray? = null) : CardStore {

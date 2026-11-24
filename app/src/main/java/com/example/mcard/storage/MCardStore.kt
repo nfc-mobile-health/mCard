@@ -20,10 +20,11 @@ class MCardStore(context: Context) : CardStore {
     override suspend fun writeBasicInfoBlock(block: ByteArray): Boolean = mutex.withLock {
         if (!BasicInfoCodec.validate(block)) return@withLock false
         database.withTransaction {
+            if (readOrMigrateBasicInfo() != null) return@withTransaction false // write-once, as on the applet
             dao.writeBasicInfo(BasicInfoEntity(block = block.copyOf()))
             legacyPrefs.edit().remove(KEY_BASIC_INFO).apply()
+            true
         }
-        true
     }
 
     override suspend fun isBasicInfoWritten(): Boolean = mutex.withLock {

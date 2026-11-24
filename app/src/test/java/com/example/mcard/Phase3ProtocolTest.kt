@@ -1,5 +1,7 @@
 package com.example.mcard
 
+import com.example.mcard.TestCad.Companion.h
+import com.example.mcard.TestCad.Companion.sw
 import com.example.mcard.crypto.MCardCrypto
 import com.example.mcard.crypto.TestPki
 import com.example.mcard.protocol.MCardApduProcessor
@@ -12,259 +14,146 @@ import com.example.mcard.storage.RecordPage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Assert.fail
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.security.PrivateKey
-import java.security.PublicKey
-import java.security.cert.X509Certificate
-import kotlin.math.min
 
 class Phase3ProtocolTest {
+    private val basicInfo = "104C67450741562D323034310A41736861205665726D61".hexToBytes()
+    private val v = GoldenVectors
+    private val ca = MCardCrypto.publicKey(h(TestPki.CA_MODULUS))
 
-    private lateinit var store: InMemoryCardStore
-    private lateinit var processor: MCardApduProcessor
-
-    private val cadCertDer = TestPki.CadCertDer
-    private val cadPrivateKey: PrivateKey = MCardCrypto.parsePrivateKey(TestPki.CadPrivateKeyPem)
-    private val cardPublicKey: PublicKey = MCardCrypto.parseCertificate(TestPki.CardCertPem).publicKey
-    private val rootCaCert: X509Certificate = MCardCrypto.parseCertificate(TestPki.RootCaCertPem)
-
-    @Before
-    fun setUp() {
-        store = InMemoryCardStore()
-        processor = MCardApduProcessor(store, requireSecureSession = true)
+    private fun setup(block: ByteArray? = basicInfo): Pair<MCardApduProcessor, TestCad> {
+        val p = MCardApduProcessor(InMemoryCardStore(block), requireSecureSession = true)
+        return p to TestCad(p)
     }
+
+    private suspend fun expectSw(want: Int, block: suspend () -> Unit) {
+        try {
+            block()
+            fail("expected %04X".format(want))
+        } catch (e: TestCad.CardError) {
+            assertEquals("%04X".format(want), "%04X".format(e.sw))
+        }
+    }
+
+    // ---- primitives against gen_vectors.py ----
+
+    @Test
+    fun primitivesMatchReference() {
+        assertArrayEquals(h(v.KENC), MCardCrypto.kdf(1, h(v.HTK), h(v.N1), h(v.N2)))
+        assertArrayEquals(h(v.KMAC), MCardCrypto.kdf(2, h(v.HTK), h(v.N1), h(v.N2)))
+        val msg = h(v.CMAC_MSG_40)
+        assertArrayEquals(h(v.CMAC_0), MCardCrypto.cmac(h(v.KMAC), msg.copyOf(0)))
+        assertArrayEquals(h(v.CMAC_16), MCardCrypto.cmac(h(v.KMAC), msg.copyOf(16)))
+        assertArrayEquals(h(v.CMAC_40), MCardCrypto.cmac(h(v.KMAC), msg))
+        val key = MCardCrypto.parsePrivateKey(TestPki.CARD_KEY_PEM)
+        assertArrayEquals(h(v.OAEP_SECRET), MCardCrypto.decryptRsa(h(v.OAEP_TO_CARD), key))
+    }
+
+    @Test
+    fun framesMatchReference() {
+        val cad = TestCad(MCardApduProcessor(InMemoryCardStore()), kenc = h(v.KENC), kmac = h(v.KMAC))
+        assertArrayEquals(h(v.CMD_GET_INFO_CTR1), cad.frame(0x00))
+        assertArrayEquals(h(v.REPLY_INFO_CTR1_PLAIN), cad.open(h(v.REPLY_INFO_CTR1)))
+        assertArrayEquals(h(v.CMD_ADD_RECORD_P1_01_CTR2), cad.frame(0x10, 1, 0, h(v.MAX_BLOB)))
+    }
+
+    @Test
+    fun ownCertificateIsValidAndRoleChecked() {
+        val own = h(TestPki.CARD_CERT)
+        assertNotNull(MCardCrypto.parseCert(own, ca, MCardCrypto.ROLE_CARD))
+        assertNull(MCardCrypto.parseCert(own, ca, MCardCrypto.ROLE_CAD))
+        assertNull(MCardCrypto.parseCert(own.copyOf().also { it[529] = (it[529] + 1).toByte() }, ca, MCardCrypto.ROLE_CARD))
+    }
+
+    // ---- protocol ----
 
     @Test
     fun unauthenticatedAccessReturns6982() = runBlocking {
-        // SELECT is allowed
-        val selResp = processor.process("00A4040006F01234567821".hexToBytes())
-        assertEquals("9000", selResp.toHex())
-
-        // GET_INFO without session -> 6982
-        val getInfoResp = processor.process("8000000000".hexToBytes())
-        assertEquals("6982", getInfoResp.toHex())
-
-        // GET_BASIC_INFO without session -> 6982
-        val getBasicResp = processor.process("8002000000".hexToBytes())
-        assertEquals("6982", getBasicResp.toHex())
-
-        // ADD_RECORD without session -> 6982
-        val addResp = processor.process("8010000004240E3F4900".hexToBytes())
-        assertEquals("6982", addResp.toHex())
-
-        // GET_RECORDS without session -> 6982
-        val getRecsResp = processor.process("8012000000".hexToBytes())
-        assertEquals("6982", getRecsResp.toHex())
+        val (p, _) = setup()
+        assertEquals("9000", p.process("00A4040006F01234567821".hexToBytes()).toHex())
+        for (cmd in listOf("8000000000", "8002000000", "8010000004240E3F4900", "8012000000", "80F0000000")) {
+            assertEquals(cmd, "6982", p.process(cmd.hexToBytes()).toHex())
+        }
+        assertEquals("6982", p.process("8026000000".hexToBytes()).toHex()) // READ_OUT with nothing to read
+        assertEquals("6E00", p.process("9000000000".hexToBytes()).toHex()) // chaining only for auth
     }
 
     @Test
-    fun fullFiveMessageHandshakeEstablishesSession() = runBlocking {
-        // SELECT
-        processor.process("00A4040006F01234567821".hexToBytes())
-
-        // 1. Send CAD Certificate (chunked)
-        val chunkSize = 160
-        val totalChunks = (cadCertDer.size + chunkSize - 1) / chunkSize
-        for (i in 0 until totalChunks) {
-            val start = i * chunkSize
-            val end = min(start + chunkSize, cadCertDer.size)
-            val more = end < cadCertDer.size
-            val chunk = cadCertDer.copyOfRange(start, end)
-            val cmd = byteArrayOf(
-                0x80.toByte(), 0x80.toByte(), i.toByte(), (if (more) 1 else 0).toByte(), chunk.size.toByte()
-            ) + chunk + byteArrayOf(0x00)
-            val resp = processor.process(cmd)
-            assertEquals("Step 1 chunk $i must return 9000", "9000", resp.toHex())
-        }
-
-        // 2. Get Card Certificate
-        val cardCertBuffer = ByteArrayOutputStream()
-        var chunkIdx = 0
-        while (true) {
-            val cmd = byteArrayOf(0x80.toByte(), 0x82.toByte(), chunkIdx.toByte(), 0x00, 0x00)
-            val resp = processor.process(cmd)
-            val sw = resp.takeLast(2).toByteArray().toHex()
-            assertEquals("Step 2 cert chunk $chunkIdx must return 9000", "9000", sw)
-            val data = resp.dropLast(2).toByteArray()
-            val more = data[0].toInt() == 1
-            cardCertBuffer.write(data, 1, data.size - 1)
-            chunkIdx++
-            if (!more) break
-        }
-        val receivedCardCert = MCardCrypto.parseCertificate(cardCertBuffer.toByteArray())
-        assertTrue("Card cert must verify against root CA", MCardCrypto.verify(receivedCardCert, rootCaCert))
-
-        // 2b. Get Card Nonce N1
-        val n1EncBuffer = ByteArrayOutputStream()
-        val n1Resp0 = processor.process(byteArrayOf(0x80.toByte(), 0x83.toByte(), 0x00, 0x00, 0x00))
-        assertEquals("9000", n1Resp0.takeLast(2).toByteArray().toHex())
-        val data0 = n1Resp0.dropLast(2).toByteArray()
-        assertEquals(1, data0[0].toInt()) // more flag
-        n1EncBuffer.write(data0, 1, 128)
-
-        val n1Resp1 = processor.process(byteArrayOf(0x80.toByte(), 0x83.toByte(), 0x01, 0x00, 0x00))
-        assertEquals("9000", n1Resp1.takeLast(2).toByteArray().toHex())
-        val data1 = n1Resp1.dropLast(2).toByteArray()
-        assertEquals(0, data1[0].toInt()) // no more
-        n1EncBuffer.write(data1, 1, 128)
-
-        val decryptedN1 = MCardCrypto.decryptRsa(n1EncBuffer.toByteArray(), cadPrivateKey)
-        assertEquals(16, decryptedN1.size)
-
-        // 3. Send Mutual Nonce: E_Card(N1+1 || N2)
-        val n1Plus1 = MCardCrypto.incrementNonce(decryptedN1)
-        val n2 = MCardCrypto.generateNonce(16)
-        val mutualEncrypted = MCardCrypto.encryptRsa(n1Plus1 + n2, cardPublicKey)
-        assertEquals(256, mutualEncrypted.size)
-
-        val m0 = byteArrayOf(0x80.toByte(), 0x84.toByte(), 0x00, 0x01, 128.toByte()) +
-            mutualEncrypted.copyOfRange(0, 128) + byteArrayOf(0x00)
-        assertEquals("9000", processor.process(m0).toHex())
-
-        val m1 = byteArrayOf(0x80.toByte(), 0x84.toByte(), 0x01, 0x00, 128.toByte()) +
-            mutualEncrypted.copyOfRange(128, 256) + byteArrayOf(0x00)
-        assertEquals("9000", processor.process(m1).toHex())
-
-        // 4. Get Nonce ACK: E_CAD(N2+1)
-        val ackEncBuffer = ByteArrayOutputStream()
-        val ackResp0 = processor.process(byteArrayOf(0x80.toByte(), 0x86.toByte(), 0x00, 0x00, 0x00))
-        assertEquals("9000", ackResp0.takeLast(2).toByteArray().toHex())
-        ackEncBuffer.write(ackResp0.dropLast(2).toByteArray(), 1, 128)
-
-        val ackResp1 = processor.process(byteArrayOf(0x80.toByte(), 0x86.toByte(), 0x01, 0x00, 0x00))
-        assertEquals("9000", ackResp1.takeLast(2).toByteArray().toHex())
-        ackEncBuffer.write(ackResp1.dropLast(2).toByteArray(), 1, 128)
-
-        val decryptedAck = MCardCrypto.decryptRsa(ackEncBuffer.toByteArray(), cadPrivateKey)
-        val expectedN2Plus1 = MCardCrypto.incrementNonce(n2)
-        assertArrayEquals("Card must return N2+1 in ACK", expectedN2Plus1, decryptedAck)
-
-        // 5. Establish HTK
-        val htk = MCardCrypto.generateSessionKey(16)
-        val htkEncrypted = MCardCrypto.encryptRsa(htk, cardPublicKey)
-
-        val h0 = byteArrayOf(0x80.toByte(), 0x88.toByte(), 0x00, 0x01, 128.toByte()) +
-            htkEncrypted.copyOfRange(0, 128) + byteArrayOf(0x00)
-        assertEquals("9000", processor.process(h0).toHex())
-
-        val h1 = byteArrayOf(0x80.toByte(), 0x88.toByte(), 0x01, 0x00, 128.toByte()) +
-            htkEncrypted.copyOfRange(128, 256) + byteArrayOf(0x00)
-        assertEquals("9000", processor.process(h1).toHex())
-
-        // Verify HTK is set in processor
-        assertNotNull(processor.sessionHtk)
-        assertArrayEquals(htk, processor.sessionHtk)
-
-        // Now test sending GET_INFO wrapped in INS_SECURE_APDU (0x90)
-        val plainGetInfo = "8000000000".hexToBytes()
-        val envelope = MCardCrypto.encryptAesGcm(plainGetInfo, htk)
-        val secureApdu = byteArrayOf(
-            0x80.toByte(), 0x90.toByte(), 0x00, 0x00, envelope.size.toByte()
-        ) + envelope + byteArrayOf(0x00)
-
-        val secureResp = processor.process(secureApdu)
-        assertEquals("9000", secureResp.takeLast(2).toByteArray().toHex())
-
-        val decryptedResp = MCardCrypto.decryptAesGcm(secureResp.dropLast(2).toByteArray(), htk)
-        val innerSw = decryptedResp.takeLast(2).toByteArray().toHex()
-        assertEquals("9000", innerSw)
-        val innerData = decryptedResp.dropLast(2).toByteArray()
-        assertEquals(11, innerData.size)
-        assertEquals(0x01.toByte(), innerData[0]) // api v1
-        assertEquals(0x01.toByte(), innerData[1]) // format v1
+    fun handshakeOpensChannelAndDataCommandsRunInside() = runBlocking {
+        val (p, cad) = setup()
+        cad.select()
+        cad.handshake()
+        assertTrue(p.sessionOpen)
+        val info = cad.secure(0x00)
+        assertEquals("0101000000141000100001" + "9000", info.toHex())
+        assertEquals(basicInfo.toHex() + "9000", cad.secure(0x02).toHex())
+        assertEquals("0000019000", cad.secure(0x10, 1, 0, h(v.MAX_BLOB)).toHex())
+        val page = cad.secure(0x12)
+        assertEquals("0001000001B4" + v.MAX_BLOB + "9000", page.toHex())
+        assertEquals("6D00", cad.secure(0x55).toHex()) // inner errors come back inside the channel
     }
 
     @Test
-    fun tamperedCiphertextIsRejected() = runBlocking {
-        authenticateTestSession()
-        val htk = processor.sessionHtk!!
+    fun badHandshakesEndWith6982AndNoSession() = runBlocking {
+        val (p, cad) = setup()
+        cad.select()
+        expectSw(0x6982) { cad.handshake(cert = h(TestPki.CARD_CERT)) } // role 02 presented as a CAD
+        assertFalse(p.sessionOpen)
+        expectSw(0x6982) { cad.handshake(cert = h(v.CAD_CERT).also { it[300] = (it[300] + 1).toByte() }) }
+        expectSw(0x6982) { cad.handshake(n1Delta = 2) } // wrong N1+1
+        assertFalse(p.sessionOpen)
+        expectSw(0x6982) { cad.chained(0x24, ByteArray(256)) } // message 5 out of order
+        cad.handshake() // the card recovers on a fresh AUTH_1
+        assertTrue(p.sessionOpen)
+    }
 
-        val plainGetInfo = "8000000000".hexToBytes()
-        val envelope = MCardCrypto.encryptAesGcm(plainGetInfo, htk)
-        // Corrupt a byte in the envelope
-        envelope[envelope.lastIndex] = (envelope.last().toInt() xor 0xFF).toByte()
+    @Test
+    fun tamperedOrReplayedFrameEndsSessionWith6988() = runBlocking {
+        val (p, cad) = setup()
+        cad.select()
+        cad.handshake()
+        val f = cad.frame(0x00)
+        assertEquals(0x9000, sw(cad.sendFrame(f)))
+        assertEquals("replay", 0x6988, sw(cad.sendFrame(f)))
+        assertFalse(p.sessionOpen)
+        assertEquals(0x6982, sw(cad.sendFrame(cad.frame(0x00))))
 
-        val secureApdu = byteArrayOf(
-            0x80.toByte(), 0x90.toByte(), 0x00, 0x00, envelope.size.toByte()
-        ) + envelope + byteArrayOf(0x00)
-
-        val resp = processor.process(secureApdu)
-        assertEquals("6A80", resp.toHex()) // SW_INCORRECT_DATA
+        cad.handshake()
+        val bad = cad.frame(0x00).also { it[0] = (it[0].toInt() xor 1).toByte() }
+        assertEquals("tamper", 0x6988, sw(cad.sendFrame(bad)))
+        assertFalse(p.sessionOpen)
     }
 
     @Test
     fun reselectingAidClearsSession() = runBlocking {
-        authenticateTestSession()
-        assertNotNull(processor.sessionHtk)
-
-        // Reselect AID
-        val selResp = processor.process("00A4040006F01234567821".hexToBytes())
-        assertEquals("9000", selResp.toHex())
-        assertNull(processor.sessionHtk)
-
-        // Subsequent secure APDU returns 6982
-        val envelope = MCardCrypto.encryptAesGcm("8000000000".hexToBytes(), ByteArray(16))
-        val secureApdu = byteArrayOf(
-            0x80.toByte(), 0x90.toByte(), 0x00, 0x00, envelope.size.toByte()
-        ) + envelope + byteArrayOf(0x00)
-        assertEquals("6982", processor.process(secureApdu).toHex())
+        val (p, cad) = setup()
+        cad.select()
+        cad.handshake()
+        cad.select()
+        assertFalse(p.sessionOpen)
+        expectSw(0x6982) { cad.secure(0x00) }
     }
 
-    private suspend fun authenticateTestSession() {
-        processor.process("00A4040006F01234567821".hexToBytes())
-        // Step 1
-        val chunkSize = 160
-        val totalChunks = (cadCertDer.size + chunkSize - 1) / chunkSize
-        for (i in 0 until totalChunks) {
-            val start = i * chunkSize
-            val end = min(start + chunkSize, cadCertDer.size)
-            val more = end < cadCertDer.size
-            val chunk = cadCertDer.copyOfRange(start, end)
-            val cmd = byteArrayOf(
-                0x80.toByte(), 0x80.toByte(), i.toByte(), (if (more) 1 else 0).toByte(), chunk.size.toByte()
-            ) + chunk + byteArrayOf(0x00)
-            processor.process(cmd)
-        }
-        // Step 2b: N1
-        val n1Resp0 = processor.process(byteArrayOf(0x80.toByte(), 0x83.toByte(), 0x00, 0x00, 0x00))
-        val n1Resp1 = processor.process(byteArrayOf(0x80.toByte(), 0x83.toByte(), 0x01, 0x00, 0x00))
-        val n1Enc = n1Resp0.dropLast(2).toByteArray().drop(1).toByteArray() +
-            n1Resp1.dropLast(2).toByteArray().drop(1).toByteArray()
-        val n1 = MCardCrypto.decryptRsa(n1Enc, cadPrivateKey)
+    @Test
+    fun addRecordRulesMatchApplet() = runBlocking {
+        val (_, empty) = setup(block = null)
+        empty.select()
+        empty.handshake()
+        assertEquals("6985", empty.secure(0x10, 1, 0, byteArrayOf(0x20, 1)).toHex()) // no basic info yet
 
-        // Step 3
-        val n1Plus1 = MCardCrypto.incrementNonce(n1)
-        val n2 = MCardCrypto.generateNonce(16)
-        val mutualEncrypted = MCardCrypto.encryptRsa(n1Plus1 + n2, cardPublicKey)
-        processor.process(
-            byteArrayOf(0x80.toByte(), 0x84.toByte(), 0x00, 0x01, 128.toByte()) +
-                mutualEncrypted.copyOfRange(0, 128) + byteArrayOf(0x00)
-        )
-        processor.process(
-            byteArrayOf(0x80.toByte(), 0x84.toByte(), 0x01, 0x00, 128.toByte()) +
-                mutualEncrypted.copyOfRange(128, 256) + byteArrayOf(0x00)
-        )
-
-        // Step 4
-        processor.process(byteArrayOf(0x80.toByte(), 0x86.toByte(), 0x00, 0x00, 0x00))
-        processor.process(byteArrayOf(0x80.toByte(), 0x86.toByte(), 0x01, 0x00, 0x00))
-
-        // Step 5
-        val htk = MCardCrypto.generateSessionKey(16)
-        val htkEncrypted = MCardCrypto.encryptRsa(htk, cardPublicKey)
-        processor.process(
-            byteArrayOf(0x80.toByte(), 0x88.toByte(), 0x00, 0x01, 128.toByte()) +
-                htkEncrypted.copyOfRange(0, 128) + byteArrayOf(0x00)
-        )
-        processor.process(
-            byteArrayOf(0x80.toByte(), 0x88.toByte(), 0x01, 0x00, 128.toByte()) +
-                htkEncrypted.copyOfRange(128, 256) + byteArrayOf(0x00)
-        )
+        val (_, cad) = setup()
+        cad.select()
+        cad.handshake()
+        assertEquals("6A86", cad.secure(0x10, 2, 0, byteArrayOf(0x20, 1)).toHex())
+        for (i in 1..20) assertEquals("00", cad.secure(0x10, 0, 0, byteArrayOf(0x20, i.toByte())).toHex().take(2))
+        assertEquals("full, P1 00", "6A84", cad.secure(0x10, 0, 0, byteArrayOf(0x20, 21)).toHex())
+        assertEquals("duplicate wins over full", "0100149000", cad.secure(0x10, 0, 0, byteArrayOf(0x20, 20)).toHex())
+        assertEquals("full, P1 01 evicts", "0000149000", cad.secure(0x10, 1, 0, byteArrayOf(0x20, 21)).toHex())
     }
 
     private class InMemoryCardStore(initial: ByteArray? = null) : CardStore {
@@ -274,6 +163,7 @@ class Phase3ProtocolTest {
         override suspend fun getBasicInfoBlock(): ByteArray? = block
 
         override suspend fun writeBasicInfoBlock(block: ByteArray): Boolean {
+            if (this.block != null) return false
             this.block = block
             return true
         }

@@ -55,26 +55,27 @@ class Phase1ProtocolTest {
 
     @Test
     fun addRecordAndReadPageMatchTheSpecification() = runTest {
-        val store = FakeCardStore()
+        val store = FakeCardStore("104C67450741562D323034310A41736861205665726D61".hexToBytes()) // ADD_RECORD needs basic info (6985 otherwise)
         val processor = MCardApduProcessor(store)
         val v1 = "3D0E3F6C044E313031503C46500C466576657220322064617973".hexToBytes()
 
         assertEquals("0000019000", processor.process("801000001A${v1.toHex()}00".hexToBytes()).toHex())
         assertEquals("0100019000", processor.process("801000001A${v1.toHex()}00".hexToBytes()).toHex())
         assertEquals("00010000011A${v1.toHex()}9000", processor.process("8012000000".hexToBytes()).toHex())
-        assertEquals("01010001001410000FE5009000", processor.process("8000000000".hexToBytes()).toHex())
+        assertEquals("01010001001410000FE5019000", processor.process("8000000000".hexToBytes()).toHex())
     }
 
     @Test
     fun recordsEvictTheOldestAfterTwentyEntries() = runTest {
-        val processor = MCardApduProcessor(FakeCardStore())
+        val processor = MCardApduProcessor(FakeCardStore("104C67450741562D323034310A41736861205665726D61".hexToBytes()))
         repeat(22) { index ->
             val blob = byteArrayOf(0x20, index.toByte())
-            val command = byteArrayOf(0x80.toByte(), 0x10, 0, 0, blob.size.toByte()) + blob + byteArrayOf(0)
+            // P1 01: drop the oldest when full; P1 00 would answer 6A84
+            val command = byteArrayOf(0x80.toByte(), 0x10, 1, 0, blob.size.toByte()) + blob + byteArrayOf(0)
             processor.process(command)
         }
         val info = processor.process("8000000000".hexToBytes())
-        assertEquals("01010014001410000FC4009000", info.toHex())
+        assertEquals("01010014001410000FC4019000", info.toHex())
         val page = processor.process("8012000000".hexToBytes())
         assertEquals(20, ((page[4].toInt() and 0xFF)))
         assertEquals(0x20, page[6].toInt() and 0xFF)
