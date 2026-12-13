@@ -25,6 +25,10 @@ object MCardCrypto {
     const val ROLE_CAD = 1
     const val ROLE_CARD = 2
 
+    /** The CA this app trusts, as tca-server's GET /api/ca gives it (exponent 65537). */
+    // shortcut: this is the test CA until a production CA exists; then paste its modulus here.
+    const val CA_MODULUS = TestPki.CA_MODULUS
+
     private val secureRandom = SecureRandom()
     private val keyFactory = KeyFactory.getInstance("RSA")
     private val OAEP = OAEPParameterSpec("SHA-1", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
