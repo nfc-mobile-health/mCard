@@ -19,5 +19,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Aggregator"
+rootProject.name = "mCard"
 include(":app")
+ 

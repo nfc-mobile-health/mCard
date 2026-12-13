@@ -1,17 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:description="@string/servicedesc"
+    android:description="@string/hce_service_description"
     android:requireDeviceUnlock="false">
-
-    <!--
-    This group declares the AIDs that your service will handle.
-    It MUST match the AID defined in Utils.kt.
-    -->
-    <aid-group android:description="@string/aiddescription"
-        android:category="other">
-
-        <!-- The AID must be written here without spaces or prefixes. -->
-        <aid-filter android:name="F0010203040506" />
-
+    <aid-group
+        android:category="other"
+        android:description="@string/hce_aid_group_description">
+        <aid-filter android:name="F01234567821" />
     </aid-group>
 </host-apdu-service>
