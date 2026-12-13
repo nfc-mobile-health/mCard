@@ -6,6 +6,7 @@ import android.security.keystore.StrongBoxUnavailableException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.PublicKey
 import java.security.spec.RSAKeyGenParameterSpec
 import java.util.Base64
 
@@ -27,9 +28,10 @@ object DeviceKey {
     /** Handle for [MCardCrypto.decryptRsa]; null before [ensure]. */
     fun privateKey(): PrivateKey? = keyStore.getKey(ALIAS, null) as PrivateKey?
 
+    fun publicKey(): PublicKey? = keyStore.getCertificate(ALIAS)?.publicKey
+
     /** Base64 DER SubjectPublicKeyInfo: the public_key_b64 that tca-server's /api/register takes. */
-    fun publicKeyB64(): String? =
-        keyStore.getCertificate(ALIAS)?.publicKey?.encoded?.let(Base64.getEncoder()::encodeToString)
+    fun publicKeyB64(): String? = publicKey()?.encoded?.let(Base64.getEncoder()::encodeToString)
 
     private fun generate(strongBox: Boolean) {
         val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_DECRYPT)

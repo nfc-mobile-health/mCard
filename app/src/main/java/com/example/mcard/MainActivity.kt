@@ -53,7 +53,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.mcard.crypto.Registration
 import com.example.mcard.protocol.BasicInfoCodec
 import com.example.mcard.storage.MCardStore
 import com.example.mcard.ui.MapleColors
@@ -76,7 +79,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class AppScreen { Welcome, Setup, Home, Notes, Me }
+private enum class AppScreen { Welcome, Setup, Home, Notes, Me, Register }
 private enum class AppLanguage { English, Hindi }
 
 @Composable
@@ -136,9 +139,10 @@ private fun MCardApp() {
 
                 AppScreen.Home -> HomeScreen(copy, basicInfo, listen)
                 AppScreen.Notes -> MyNotesScreen(copy, listen)
-                AppScreen.Me -> MeScreen(copy, language, listen) {
+                AppScreen.Me -> MeScreen(copy, language, listen, onRegister = { screen = AppScreen.Register }) {
                     language = if (language == AppLanguage.English) AppLanguage.Hindi else AppLanguage.English
                 }
+                AppScreen.Register -> RegisterScreen(copy, listen) { screen = AppScreen.Me }
             }
         }
     }
@@ -181,7 +185,7 @@ private fun ScreenFrame(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, style = MaterialTheme.typography.headlineLarge)
+            Text(title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
             TextButton(
                 onClick = onListen,
                 modifier = Modifier.semantics { contentDescription = listenLabel },
@@ -336,14 +340,57 @@ private fun MeScreen(
     copy: Copy,
     language: AppLanguage,
     onListen: (List<String>) -> Unit,
+    onRegister: () -> Unit,
     onLanguage: () -> Unit,
 ) {
+    val context = LocalContext.current
     ScreenFrame(copy.me, copy.listen, { onListen(listOf(copy.me, copy.language, copy.textHelp)) }) {
         Text(copy.language, style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
         PillButton(text = if (language == AppLanguage.English) "हिन्दी" else "English", onClick = onLanguage)
         Spacer(Modifier.height(24.dp))
         Text(copy.textHelp, style = MaterialTheme.typography.bodyLarge)
+        if (remember { Registration.cert(context) == null }) {
+            Spacer(Modifier.height(24.dp))
+            SecondaryButton(copy.registerPhone, onRegister)
+        }
+    }
+}
+
+// Used by staff at an in-person registration spot.
+@Composable
+private fun RegisterScreen(copy: Copy, onListen: (List<String>) -> Unit, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var server by remember { mutableStateOf("") }
+    var deviceId by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    ScreenFrame(copy.registerPhone, copy.listen, { onListen(listOf(copy.registerPhone, copy.registerHelp)) }) {
+        Text(copy.registerHelp, style = MaterialTheme.typography.bodyMedium, color = MapleColors.Moss)
+        BigTextField(copy.serverAddress, server, { server = it }, KeyboardType.Uri)
+        BigTextField(copy.deviceId, deviceId, { deviceId = it.take(16) }, KeyboardType.Ascii)
+        BigTextField(copy.adminToken, token, { token = it }, KeyboardType.Password, PasswordVisualTransformation())
+        Spacer(Modifier.height(16.dp))
+        if (busy) Text(copy.registerBusy, style = MaterialTheme.typography.bodyMedium)
+        error?.let { ProblemBanner(it) }
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton(copy.register) {
+            if (busy) return@PrimaryButton
+            busy = true
+            error = null
+            scope.launch {
+                runCatching { Registration.register(context, server, token, deviceId.trim()) }
+                    .onSuccess { onDone() }
+                    .onFailure { error = it.message ?: it.toString(); busy = false }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onDone, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text(copy.back)
+        }
     }
 }
 
@@ -388,6 +435,7 @@ private fun BigTextField(
     value: String,
     onValueChange: (String) -> Unit,
     keyboardType: KeyboardType,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     Spacer(Modifier.height(12.dp))
     Text(label, style = MaterialTheme.typography.labelLarge)
@@ -397,6 +445,7 @@ private fun BigTextField(
         modifier = Modifier.fillMaxWidth(),
         textStyle = MaterialTheme.typography.titleLarge,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = visualTransformation,
         singleLine = true,
         shape = RoundedCornerShape(16.dp),
     )
@@ -502,4 +551,11 @@ private class Copy(private val currentLanguage: AppLanguage) {
     val shareWarning = if (currentLanguage == AppLanguage.Hindi) "जिससे आप शेयर करेंगे वह ये नोट पढ़ सकेगा।" else "Anyone you share with can read these notes."
     val language = if (currentLanguage == AppLanguage.Hindi) "भाषा" else "Language"
     val textHelp = if (currentLanguage == AppLanguage.Hindi) "हर स्क्रीन पर सुनें बटन लिखा हुआ पाठ पढ़ता है।" else "The Listen button reads the visible text on each screen."
+    val registerPhone = if (currentLanguage == AppLanguage.Hindi) "इस फ़ोन को रजिस्टर करें" else "Register this phone"
+    val registerHelp = if (currentLanguage == AppLanguage.Hindi) "रजिस्ट्रेशन केंद्र के स्टाफ़ के लिए। यह फ़ोन अपनी कुंजी बनाता है और उसके लिए प्रमाणपत्र लेता है।" else "For staff at a registration spot. This phone makes its own key and gets a certificate for it."
+    val serverAddress = if (currentLanguage == AppLanguage.Hindi) "सर्वर का पता, जैसे https://tca.example.org" else "Server address, like https://tca.example.org"
+    val deviceId = if (currentLanguage == AppLanguage.Hindi) "डिवाइस आईडी, 16 अक्षरों तक" else "Device ID, up to 16 characters"
+    val adminToken = if (currentLanguage == AppLanguage.Hindi) "एडमिन टोकन" else "Admin token"
+    val registerBusy = if (currentLanguage == AppLanguage.Hindi) "इस फ़ोन की कुंजी बन रही है और रजिस्टर हो रहा है। इसमें 15 सेकंड तक लग सकते हैं।" else "Making this phone's key and registering it. This can take up to 15 seconds."
+    val register = if (currentLanguage == AppLanguage.Hindi) "रजिस्टर करें" else "Register"
 }
