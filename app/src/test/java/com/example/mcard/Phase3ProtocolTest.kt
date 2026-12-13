@@ -99,6 +99,15 @@ class Phase3ProtocolTest {
     }
 
     @Test
+    fun unregisteredPhoneAnswers6985ToTheHandshake() = runBlocking {
+        val p = MCardApduProcessor(InMemoryCardStore(basicInfo), credentials = { null }, requireSecureSession = true)
+        val cad = TestCad(p)
+        cad.select()
+        expectSw(0x6985) { cad.handshake() }
+        assertFalse(p.sessionOpen)
+    }
+
+    @Test
     fun badHandshakesEndWith6982AndNoSession() = runBlocking {
         val (p, cad) = setup()
         cad.select()

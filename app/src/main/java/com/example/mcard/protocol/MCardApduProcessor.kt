@@ -16,8 +16,9 @@ import java.security.PublicKey
  */
 class MCardApduProcessor(
     private val store: CardStore,
-    private val cardCert: ByteArray = MCardCrypto.hex(TestPki.CARD_CERT),
-    private val cardKey: PrivateKey = MCardCrypto.parsePrivateKey(TestPki.CARD_KEY_PEM),
+    /** This phone's certificate and key, read at each handshake; null until the phone is registered. */
+    private val credentials: () -> Pair<ByteArray, PrivateKey>? =
+        { MCardCrypto.hex(TestPki.CARD_CERT) to MCardCrypto.parsePrivateKey(TestPki.CARD_KEY_PEM) },
     private val caKey: PublicKey = MCardCrypto.publicKey(MCardCrypto.hex(TestPki.CA_MODULUS)),
     /** false lets Phase 1 and 2 tests send data commands in the clear; the HCE service sets true. */
     var requireSecureSession: Boolean = false,
@@ -26,6 +27,8 @@ class MCardApduProcessor(
     private val rx = ByteArrayOutputStream()
     private var out = byteArrayOf()
     private var cadKey: PublicKey? = null
+    private var cardCert = byteArrayOf()
+    private var cardKey: PrivateKey? = null
     private var n1 = byteArrayOf()
     private var n2 = byteArrayOf()
     private var kenc = byteArrayOf()
@@ -39,6 +42,8 @@ class MCardApduProcessor(
         rx.reset()
         out = byteArrayOf()
         cadKey = null
+        cardCert = byteArrayOf()
+        cardKey = null
         n1 = byteArrayOf()
         n2 = byteArrayOf()
         kenc = byteArrayOf()
@@ -94,8 +99,13 @@ class MCardApduProcessor(
             INS_AUTH2 -> ST_M2
             else -> ST_M4
         }
-        if (ins == INS_AUTH1 && rx.size() == 0) resetSession() // a new AUTH_1 ends any session
-        else if (state != want) return fail()
+        if (ins == INS_AUTH1 && rx.size() == 0) {
+            // like the applet's 6985: not secret, it tells the reader this phone is not registered yet
+            val (cert, key) = credentials() ?: return status(SW_CONDITIONS_NOT_SATISFIED)
+            resetSession() // a new AUTH_1 ends any session
+            cardCert = cert
+            cardKey = key
+        } else if (state != want) return fail()
         val total = if (ins == INS_AUTH1) MCardCrypto.CERT_LEN else RSA_LEN
         rx.write(chunk)
         val end = rx.size()
@@ -112,14 +122,14 @@ class MCardApduProcessor(
                 state = ST_M2
             }
             INS_AUTH2 -> {
-                val p = MCardCrypto.decryptRsa(msg, cardKey)
+                val p = MCardCrypto.decryptRsa(msg, cardKey ?: return fail())
                 if (p.size != 32 || !MessageDigest.isEqual(p.copyOf(16), MCardCrypto.incrementNonce(n1))) return fail()
                 n2 = p.copyOfRange(16, 32)
                 out = MCardCrypto.encryptRsa(MCardCrypto.incrementNonce(n2), cadKey ?: return fail()) // message 4
                 state = ST_M4
             }
             else -> {
-                val htk = MCardCrypto.decryptRsa(msg, cardKey)
+                val htk = MCardCrypto.decryptRsa(msg, cardKey ?: return fail())
                 if (htk.size != 16) return fail()
                 // keys derive from HTK, N1 and N2: a substituted HTK is useless without the nonces
                 kenc = MCardCrypto.kdf(1, htk, n1, n2)
