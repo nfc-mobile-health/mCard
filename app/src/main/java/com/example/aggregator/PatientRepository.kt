@@ -29,7 +29,24 @@ data class PatientRegisterRequest(
     @SerializedName("name") val name: String,
     @SerializedName("age") val age: Int?,
     @SerializedName("gender") val gender: String?,
-    @SerializedName("bloodType") val bloodType: String?
+    @SerializedName("bloodType") val bloodType: String?,
+    @SerializedName("sugar") val sugar: String?,
+    @SerializedName("height") val height: String?,
+    @SerializedName("weight") val weight: String?,
+    @SerializedName("oxygenLevel", alternate = ["spo2"]) val oxygenLevel: String? = null,
+    @SerializedName("pin") val pin: String? = null
+)
+
+data class PatientLoginRequest(
+    @SerializedName("patientId") val patientId: String,
+    @SerializedName("pin") val pin: String
+)
+
+data class PatientLoginResponse(
+    @SerializedName("success") val success: Boolean,
+    @SerializedName("message") val message: String?,
+    @SerializedName("patient") val patient: PatientCloudData?,
+    @SerializedName("credentials") val credentials: Credentials? = null
 )
 
 data class PatientRegisterResponse(
@@ -48,7 +65,8 @@ data class PatientRegistration(
 data class PatientApiResponse(
     @SerializedName("success") val success: Boolean,
     @SerializedName("message") val message: String?,
-    @SerializedName("patient") val patient: PatientCloudData?
+    @SerializedName("patient") val patient: PatientCloudData?,
+    @SerializedName("credentials") val credentials: Credentials? = null
 )
 
 data class PatientCloudData(
@@ -56,7 +74,11 @@ data class PatientCloudData(
     @SerializedName("name") val name: String,
     @SerializedName("age") val age: Int?,
     @SerializedName("gender") val gender: String?,
-    @SerializedName("bloodType") val bloodType: String?
+    @SerializedName("bloodType") val bloodType: String?,
+    @SerializedName("sugar") val sugar: String?,
+    @SerializedName("height") val height: String?,
+    @SerializedName("weight") val weight: String?,
+    @SerializedName("oxygenLevel", alternate = ["spo2"]) val oxygenLevel: String? = null
 )
 
 /** Login result: the cloud patient profile plus any stored credentials to restore. */
@@ -74,6 +96,7 @@ data class PatientRecordData(
     @SerializedName("hr") val hr: Int?,
     @SerializedName("rr") val rr: Int?,
     @SerializedName("temp") val temp: Float?,
+    @SerializedName("oxygenLevel", alternate = ["spo2"]) val oxygenLevel: Int? = null,
     @SerializedName("obs") val obs: String?,
     @SerializedName("med") val med: String?
 )
@@ -81,6 +104,9 @@ data class PatientRecordData(
 interface PatientApiService {
     @POST("api/patients/register")
     suspend fun registerPatient(@Body request: PatientRegisterRequest): PatientRegisterResponse
+
+    @POST("api/patients/login")
+    suspend fun loginPatient(@Body request: PatientLoginRequest): PatientLoginResponse
 
     @GET("api/patients/{patientId}")
     suspend fun getPatient(@Path("patientId") patientId: String): PatientApiResponse
@@ -115,13 +141,18 @@ class PatientRepository {
             .build()
             .create(PatientApiService::class.java)
 
-    suspend fun register(patient: Patient): Result<PatientRegistration> = withContext(Dispatchers.IO) {
+    suspend fun register(patient: Patient, pin: String? = null): Result<PatientRegistration> = withContext(Dispatchers.IO) {
         val request = PatientRegisterRequest(
             patientId = patient.id,
             name = patient.name,
             age = patient.age,
             gender = patient.gender,
-            bloodType = patient.bloodType
+            bloodType = patient.bloodType,
+            sugar = patient.sugar,
+            height = patient.height,
+            weight = patient.weight,
+            oxygenLevel = patient.oxygenLevel,
+            pin = pin
         )
 
         val primaryResult = runCatching { primaryApi.registerPatient(request) }
@@ -129,7 +160,10 @@ class PatientRepository {
             primaryResult.isSuccess -> primaryResult.getOrThrow()
             else -> runCatching { secondaryApi.registerPatient(request) }.getOrElse { error ->
                 Log.e("PatientRepository", "register", error)
-                return@withContext Result.failure(error)
+                val msg = if (error is retrofit2.HttpException) {
+                    parseErrorMessage(error) ?: "HTTP ${error.code()}"
+                } else error.message ?: "Registration failed"
+                return@withContext Result.failure(Exception(msg))
             }
         }
 
@@ -140,8 +174,51 @@ class PatientRepository {
         }
     }
 
-    suspend fun login(patientId: String): Result<PatientLoginData> = withContext(Dispatchers.IO) {
-        fetchPatient(patientId)
+    suspend fun login(patientId: String, pin: String): Result<PatientLoginData> = withContext(Dispatchers.IO) {
+        val request = PatientLoginRequest(patientId = patientId, pin = pin)
+        val primaryResult = runCatching { primaryApi.loginPatient(request) }
+        val response = when {
+            primaryResult.isSuccess -> primaryResult.getOrThrow()
+            else -> {
+                val primaryErr = primaryResult.exceptionOrNull()
+                // If primary explicitly returned 401 Unauthorized, do not fallback — PIN was wrong!
+                if (primaryErr is retrofit2.HttpException && primaryErr.code() == 401) {
+                    val msg = parseErrorMessage(primaryErr) ?: "Invalid PIN. Please check your PIN and try again."
+                    return@withContext Result.failure(Exception(msg))
+                }
+                runCatching { secondaryApi.loginPatient(request) }.getOrElse { error ->
+                    Log.e("PatientRepository", "login", error)
+                    if (error is retrofit2.HttpException) {
+                        val msg = parseErrorMessage(error) ?: if (error.code() == 401) "Invalid PIN. Please check your PIN and try again." else "HTTP ${error.code()}"
+                        return@withContext Result.failure(Exception(msg))
+                    }
+                    if (primaryErr is retrofit2.HttpException) {
+                        val msg = parseErrorMessage(primaryErr) ?: "HTTP ${primaryErr.code()}"
+                        return@withContext Result.failure(Exception(msg))
+                    }
+                    return@withContext Result.failure(error)
+                }
+            }
+        }
+
+        if (response.success && response.patient != null) {
+            Result.success(PatientLoginData(response.patient, response.credentials))
+        } else {
+            Result.failure(Exception(response.message ?: "Patient login failed"))
+        }
+    }
+
+    private fun parseErrorMessage(e: retrofit2.HttpException): String? {
+        return try {
+            val body = e.response()?.errorBody()?.string().orEmpty()
+            if (body.isBlank()) return null
+            val root = JsonParser().parse(body)
+            if (root.isJsonObject && root.asJsonObject.has("message")) {
+                root.asJsonObject.get("message").asString
+            } else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun syncPatientRecords(context: Context, patient: PatientCloudData): Result<Int> =
@@ -338,11 +415,20 @@ class PatientRepository {
             appendLine("Age: ${patient.age ?: 0}")
             appendLine("Gender: ${patient.gender.orEmpty()}")
             appendLine("Blood Type: ${patient.bloodType.orEmpty()}")
+            appendLine("Blood Sugar: ${patient.sugar.orEmpty()}")
+            appendLine("Height: ${patient.height.orEmpty()}")
+            appendLine("Weight: ${patient.weight.orEmpty()}")
+            if (!patient.oxygenLevel.isNullOrBlank()) {
+                appendLine("Oxygen Level: ${patient.oxygenLevel}%")
+            }
             appendLine("Nurse ID: ${record.nurseId.orEmpty()}")
             appendLine("Blood Pressure: ${record.bp.orEmpty()}")
             appendLine("Heart Rate: ${record.hr?.toString() ?: ""} bpm")
             appendLine("Respiratory Rate: ${record.rr?.toString() ?: ""} breaths/min")
             appendLine("Body Temperature: ${formatTemperature(record.temp)}F")
+            if (record.oxygenLevel != null) {
+                appendLine("Oxygen Level: ${record.oxygenLevel}%")
+            }
             appendLine("Medication: ${record.med.orEmpty()}")
             appendLine("Description: ${record.obs.orEmpty()}")
             append("Updated on: $updatedOn")

@@ -17,7 +17,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import androidx.appcompat.app.AppCompatActivity
 
 // --- Legacy report (raw text blob) — kept for backward compat ---
 data class ReportRequest(
@@ -44,6 +43,7 @@ data class RecordRequest(
     @SerializedName("hr") val hr: Int?,
     @SerializedName("rr") val rr: Int?,
     @SerializedName("temp") val temp: Float?,
+    @SerializedName("oxygenLevel", alternate = ["spo2"]) val oxygenLevel: Int? = null,
     @SerializedName("obs") val obs: String?,
     @SerializedName("med") val med: String?
 )
@@ -134,6 +134,7 @@ class SyncRepository {
     //   Heart Rate: <value> bpm
     //   Respiratory Rate: <value> breaths/min
     //   Body Temperature: <value>F
+    //   Oxygen Level: <value>%
     //   Medication: <value>
     //   Description: <value>
     //   Updated on: dd/MM/yyyy HH:mm:ss
@@ -151,6 +152,7 @@ class SyncRepository {
         val hr      = extractLine("Heart Rate: ")?.removeSuffix(" bpm")?.trim()?.toIntOrNull()
         val rr      = extractLine("Respiratory Rate: ")?.removeSuffix(" breaths/min")?.trim()?.toIntOrNull()
         val temp    = extractLine("Body Temperature: ")?.removeSuffix("F")?.trim()?.toFloatOrNull()
+        val oxygenLevel = extractLine("Oxygen Level: ")?.removeSuffix("%")?.trim()?.toIntOrNull()
         val med     = extractLine("Medication: ")
         val obs     = extractLine("Description: ")
 
@@ -166,7 +168,19 @@ class SyncRepository {
             ?: extractLine("Patient Name: ")
             ?: "unknown"
 
-        return RecordRequest(patientId, nurseId, date, time, bp, hr, rr, temp, obs, med)
+        return RecordRequest(
+            patientId = patientId,
+            nurseId = nurseId,
+            date = date,
+            time = time,
+            bp = bp,
+            hr = hr,
+            rr = rr,
+            temp = temp,
+            obs = obs,
+            med = med,
+            oxygenLevel = oxygenLevel
+        )
     }
 
     private suspend fun syncReportEntity(context: Context, report: PatientReportEntity): Result<String> =
@@ -252,12 +266,6 @@ class SyncRepository {
             val response = apiService.syncReport(request)
 
             if (response.success) {
-                lastUpdatedFile.delete()
-                // Remove parent date folder if now empty
-                val parentDir = lastUpdatedFile.parentFile
-                if (parentDir != null && parentDir.listFiles().isNullOrEmpty()) {
-                    parentDir.delete()
-                }
                 Result.success("Synced ${fileName} from ${date}: ${response.message}")
             } else {
                 Result.failure(Exception(response.message ?: "Sync failed"))

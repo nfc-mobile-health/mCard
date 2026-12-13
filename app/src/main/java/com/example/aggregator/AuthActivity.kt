@@ -2,8 +2,10 @@ package com.example.aggregator
 
 import android.content.Intent
 import android.os.Bundle
+import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -24,8 +26,11 @@ class AuthActivity : AppCompatActivity() {
     private lateinit var patientManager: PatientManager
     private val patientRepo = PatientRepository()
     private lateinit var patientIdInput: EditText
+    private lateinit var pinInput: EditText
+    private lateinit var pinVisibilityToggle: TextView
     private lateinit var registerButton: Button
     private lateinit var loginButton: Button
+    private var isPinVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,20 +39,38 @@ class AuthActivity : AppCompatActivity() {
 
         patientManager = PatientManager(this)
         patientIdInput = findViewById(R.id.patientIdInput)
+        pinInput = findViewById(R.id.pinInput)
+        pinVisibilityToggle = findViewById(R.id.pinVisibilityToggle)
         registerButton = findViewById(R.id.registerBtn)
         loginButton = findViewById(R.id.loginBtn)
 
+        pinVisibilityToggle.setOnClickListener { togglePinVisibility() }
         registerButton.setOnClickListener { handleRegister() }
         loginButton.setOnClickListener { handleLogin() }
     }
 
+    private fun togglePinVisibility() {
+        isPinVisible = !isPinVisible
+        pinInput.inputType = InputType.TYPE_CLASS_NUMBER or if (isPinVisible) {
+            InputType.TYPE_NUMBER_VARIATION_NORMAL
+        } else {
+            InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        pinInput.setSelection(pinInput.text.length)
+        pinVisibilityToggle.text = if (isPinVisible) "Hide" else "Show"
+    }
+
     private fun handleRegister() {
-        val typedId   = patientIdInput.text.toString().trim()
-        val name      = findViewById<EditText>(R.id.patientName).text.toString().trim()
-        val age       = findViewById<EditText>(R.id.patientAge).text.toString().trim()
-        val gender    = findViewById<EditText>(R.id.patientGender).text.toString().trim()
-        val bloodType = findViewById<EditText>(R.id.patientBloodType).text.toString().trim()
-        val pin       = findViewById<EditText>(R.id.pinInput).text.toString().trim()
+        val typedId     = patientIdInput.text.toString().trim()
+        val name        = findViewById<EditText>(R.id.patientName).text.toString().trim()
+        val age         = findViewById<EditText>(R.id.patientAge).text.toString().trim()
+        val gender      = findViewById<EditText>(R.id.patientGender).text.toString().trim()
+        val bloodType   = findViewById<EditText>(R.id.patientBloodType).text.toString().trim()
+        val sugar       = findViewById<EditText>(R.id.patientSugar).text?.toString()?.trim().orEmpty()
+        val height      = findViewById<EditText>(R.id.patientHeight).text?.toString()?.trim().orEmpty()
+        val weight      = findViewById<EditText>(R.id.patientWeight).text?.toString()?.trim().orEmpty()
+        val oxygenLevel = findViewById<EditText>(R.id.patientOxygenLevel).text?.toString()?.trim().orEmpty()
+        val pin         = pinInput.text.toString().trim()
 
         if (name.isEmpty() || age.isEmpty() || gender.isEmpty() || bloodType.isEmpty()) {
             Toast.makeText(this, "Please fill all fields", Toast.LENGTH_SHORT).show()
@@ -58,14 +81,15 @@ class AuthActivity : AppCompatActivity() {
             return
         }
 
-        // Honor the ID the patient typed — it's what they'll log in with later.
-        // Previously this field was ignored and a timestamp ID was silently
-        // generated, so the typed ID could never be used to log back in.
         val patient = Patient(
-            name      = name,
-            age       = age.toIntOrNull() ?: 0,
-            gender    = gender,
-            bloodType = bloodType
+            name        = name,
+            age         = age.toIntOrNull() ?: 0,
+            gender      = gender,
+            bloodType   = bloodType,
+            sugar       = sugar,
+            height      = height,
+            weight      = weight,
+            oxygenLevel = oxygenLevel
         ).let { if (typedId.isEmpty()) it else it.copy(id = typedId) }
 
         // Provision the PIN-derived DB key BEFORE any DB access (the DB is encrypted).
@@ -99,7 +123,7 @@ class AuthActivity : AppCompatActivity() {
         // saveFromServer() persists it. Use applicationContext — the activity is gone.
         val appContext = applicationContext
         ProvisioningScope.launch {
-            patientRepo.register(patient).fold(
+            patientRepo.register(patient, pin).fold(
                 onSuccess = { reg ->
                     val creds = reg.credentials
                     val credNote = if (creds?.privateKey != null &&
@@ -130,7 +154,7 @@ class AuthActivity : AppCompatActivity() {
 
     private fun handleLogin() {
         val patientId = patientIdInput.text.toString().trim()
-        val pin       = findViewById<EditText>(R.id.pinInput).text.toString().trim()
+        val pin       = pinInput.text.toString().trim()
         if (patientId.isEmpty()) {
             Toast.makeText(this, "Enter your Patient ID", Toast.LENGTH_SHORT).show()
             return
@@ -140,31 +164,29 @@ class AuthActivity : AppCompatActivity() {
             return
         }
 
-        // Provision the PIN-derived key and verify it opens the encrypted DB.
-        AggregatorSession.provision(this, pin, patientId)
+        val dbFile = getDatabasePath("aggregator_secure.db")
+        val hasLocalDb = dbFile.exists()
         var hasLocalCred = false
-        val openError: String? = try {
-            patientManager.getCurrentPatient()               // opens the encrypted DB (fails here on wrong PIN)
-            hasLocalCred = CredentialStore.loadIntoSession(this)  // load credential into memory
-            null
-        } catch (e: Exception) {
-            AggregatorSession.lock()
-            e.message.orEmpty()
-        }
-        if (openError != null) {
-            val reason = if (openError.contains("not a database", true) ||
-                openError.contains("encrypted", true) || openError.contains("file is not", true)) {
-                "incorrect PIN (could not decrypt your data)"
-            } else {
-                "could not open your encrypted data: $openError"
+        var openError: String? = null
+
+        // Provision the in-memory PIN-derived key
+        AggregatorSession.provision(this, pin, patientId)
+
+        if (hasLocalDb) {
+            // Verify if PIN opens existing encrypted DB
+            openError = try {
+                patientManager.getCurrentPatient()               // opens the encrypted DB (fails here on wrong PIN)
+                hasLocalCred = CredentialStore.loadIntoSession(this)  // load credential into memory
+                null
+            } catch (e: Exception) {
+                AggregatorSession.lock()
+                e.message.orEmpty()
             }
-            Toast.makeText(this, "Login failed: $reason", Toast.LENGTH_LONG).show()
-            return
         }
 
         setLoading(true)
         lifecycleScope.launch {
-            patientRepo.login(patientId).fold(
+            patientRepo.login(patientId, pin).fold(
                 onSuccess = { loginData ->
                     val cloudPatient = loginData.patient
                     val localPatient = Patient(
@@ -172,14 +194,27 @@ class AuthActivity : AppCompatActivity() {
                         name = cloudPatient.name,
                         age = cloudPatient.age ?: 0,
                         gender = cloudPatient.gender.orEmpty(),
-                        bloodType = cloudPatient.bloodType.orEmpty()
+                        bloodType = cloudPatient.bloodType.orEmpty(),
+                        sugar = cloudPatient.sugar.orEmpty(),
+                        height = cloudPatient.height.orEmpty(),
+                        weight = cloudPatient.weight.orEmpty(),
+                        oxygenLevel = cloudPatient.oxygenLevel.orEmpty()
                     )
+
+                    // If local DB existed but had an openError (e.g. was encrypted under a wrong PIN from earlier),
+                    // heal it by recreating the store cleanly now that backend has verified the PIN.
+                    if (openError != null) {
+                        AggregatorDatabase.reset()
+                        deleteDatabase("aggregator_secure.db")
+                        AggregatorSession.provision(this@AuthActivity, pin, cloudPatient.patientId)
+                    }
+
                     patientManager.savePatient(localPatient)
 
                     // If this device has no credential yet (e.g. app data was cleared),
                     // restore it from the server so NFC mutual auth works. The server
                     // returns the stored keypair + cert on login.
-                    if (!hasLocalCred) {
+                    if (!hasLocalCred || openError != null) {
                         val creds = loginData.credentials
                         if (creds?.privateKey != null) {
                             CredentialStore.saveFromServer(this@AuthActivity, cloudPatient.patientId, creds)
@@ -201,7 +236,39 @@ class AuthActivity : AppCompatActivity() {
                     goToMain(cloudPatient.name)
                 },
                 onFailure = { error ->
-                    val cachedPatient = patientManager.getCurrentPatient()
+                    val isInvalidPin = error.message?.contains("PIN", ignoreCase = true) == true ||
+                            error.message?.contains("401") == true
+                    if (isInvalidPin) {
+                        AggregatorSession.lock()
+                        // Ensure no empty unauthenticated database file was left behind
+                        if (!hasLocalDb && getDatabasePath("aggregator_secure.db").exists()) {
+                            AggregatorDatabase.reset()
+                            deleteDatabase("aggregator_secure.db")
+                        }
+                        Toast.makeText(
+                            this@AuthActivity,
+                            error.message ?: "Invalid PIN. Login failed.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@fold
+                    }
+
+                    if (openError != null) {
+                        // Backend unreachable and local DB could not be decrypted
+                        val reason = if (openError.contains("not a database", true) ||
+                            openError.contains("encrypted", true) || openError.contains("file is not", true)) {
+                            "incorrect PIN (could not decrypt your data)"
+                        } else {
+                            "could not open your encrypted data: $openError"
+                        }
+                        Toast.makeText(this@AuthActivity, "Login failed: $reason", Toast.LENGTH_LONG).show()
+                        return@fold
+                    }
+
+                    val cachedPatient = if (hasLocalDb) {
+                        runCatching { patientManager.getCurrentPatient() }.getOrNull()
+                    } else null
+
                     if (cachedPatient?.id == patientId) {
                         Toast.makeText(
                             this@AuthActivity,

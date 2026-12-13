@@ -47,7 +47,7 @@
             android:id="@+id/SyncHealthDbButton"
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:text="Sync today's notes"
+            android:text="Sync with Health Database"
             android:textAllCaps="false"
             android:textSize="14sp"
             android:textColor="@color/med_green_primary"
@@ -64,7 +64,7 @@
                 android:layout_width="0dp"
                 android:layout_height="48dp"
                 android:layout_weight="1"
-                android:text="Send Notes"
+                android:text="Sync Today's Notes"
                 android:textAllCaps="false"
                 android:textSize="14sp"
                 android:textColor="@color/white"
@@ -76,7 +76,7 @@
                 android:layout_width="0dp"
                 android:layout_height="48dp"
                 android:layout_weight="1"
-                android:text="Recieve Notes"
+                android:text="@string/update"
                 android:textAllCaps="false"
                 android:textSize="14sp"
                 android:textColor="@color/white"
@@ -84,6 +84,18 @@
                 android:layout_marginStart="6dp"/>
 
         </LinearLayout>
+
+        <Button
+            android:id="@+id/SyncAllNotesButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:text="Sync All Notes"
+            android:textAllCaps="false"
+            android:textSize="14sp"
+            android:textColor="@color/white"
+            android:backgroundTint="@color/med_green_primary" />
+
     </LinearLayout>
 
     <!-- File Explorer Header -->
@@ -176,20 +188,6 @@
         app:layout_constraintTop_toTopOf="@+id/fileRecyclerView"
         app:layout_constraintBottom_toBottomOf="@+id/fileRecyclerView"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"/>
-
-    <!-- Floating Home Button - bottom right -->
-    <ImageButton
-        android:id="@+id/homeBtn"
-        android:layout_width="56dp"
-        android:layout_height="56dp"
-        android:layout_margin="24dp"
-        android:src="@android:drawable/ic_menu_revert"
-        android:background="@color/med_green_primary"
-        android:contentDescription="Go to Home"
-        android:padding="12dp"
-        android:elevation="6dp"
-        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"/>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

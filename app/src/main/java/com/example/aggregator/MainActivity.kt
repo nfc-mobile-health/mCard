@@ -17,7 +17,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : BaseActivity() {
+class MainActivity : AppCompatActivity() {
 
     private lateinit var fileRecyclerView: RecyclerView
     private lateinit var currentPathText: TextView
@@ -48,6 +48,7 @@ class MainActivity : BaseActivity() {
 
         val sharePatientBtn = findViewById<Button>(R.id.sharePatientBtn)
         val syncButton = findViewById<Button>(R.id.SenderButton)
+        val syncAllButton = findViewById<Button>(R.id.SyncAllNotesButton)
         val updateButton = findViewById<Button>(R.id.ReceiverButton)
         val transportSwitch = findViewById<Switch>(R.id.transportModeSwitch)
         transportSwitch.isChecked = TransferModeStore.isWifiDirect(this)
@@ -55,13 +56,12 @@ class MainActivity : BaseActivity() {
             TransferModeStore.setWifiDirect(this, checked)
         }
 
-         // Cloud sync button — opens dedicated sync screen
+        // Cloud sync button — opens dedicated sync screen
         findViewById<Button>(R.id.SyncHealthDbButton)?.setOnClickListener {
-            startActivity(Intent(this, SyncRepository::class.java))
+            startActivity(Intent(this, SyncCloudActivity::class.java))
         }
 
         sharePatientBtn.setOnClickListener {
-            val patientName = intent.getStringExtra("patient_name") ?: return@setOnClickListener
             startActivity(Intent(this, PatientShareActivity::class.java).apply {
                 putExtra("patient_name", patientName)
             })
@@ -86,6 +86,15 @@ class MainActivity : BaseActivity() {
             val pName = intent.getStringExtra("patient_name") ?: "Unknown"
             startActivity(Intent(this, SyncActivity::class.java).apply {
                 putExtra("patient_name", pName)
+                putExtra(SyncActivity.EXTRA_SYNC_MODE, SyncActivity.MODE_TODAY)
+            })
+        }
+
+        syncAllButton.setOnClickListener {
+            val pName = intent.getStringExtra("patient_name") ?: "Unknown"
+            startActivity(Intent(this, SyncActivity::class.java).apply {
+                putExtra("patient_name", pName)
+                putExtra(SyncActivity.EXTRA_SYNC_MODE, SyncActivity.MODE_ALL)
             })
         }
 
@@ -97,6 +106,11 @@ class MainActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!AggregatorSession.isUnlocked) {
+            startActivity(Intent(this, AuthActivity::class.java))
+            finish()
+            return
+        }
         if (::fileListAdapter.isInitialized) loadCurrentDirectory()
     }
 
