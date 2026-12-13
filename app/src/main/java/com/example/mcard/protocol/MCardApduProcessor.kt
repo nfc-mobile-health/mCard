@@ -1,7 +1,6 @@
 package com.example.mcard.protocol
 
 import com.example.mcard.crypto.MCardCrypto
-import com.example.mcard.crypto.TestPki
 import com.example.mcard.storage.CardStore
 import com.example.mcard.storage.MCardStore
 import java.io.ByteArrayOutputStream
@@ -17,9 +16,8 @@ import java.security.PublicKey
 class MCardApduProcessor(
     private val store: CardStore,
     /** This phone's certificate and key, read at each handshake; null until the phone is registered. */
-    private val credentials: () -> Pair<ByteArray, PrivateKey>? =
-        { MCardCrypto.hex(TestPki.CARD_CERT) to MCardCrypto.parsePrivateKey(TestPki.CARD_KEY_PEM) },
-    private val caKey: PublicKey = MCardCrypto.publicKey(MCardCrypto.hex(TestPki.CA_MODULUS)),
+    private val credentials: () -> Pair<ByteArray, PrivateKey>? = { null },
+    private val caKey: PublicKey = MCardCrypto.publicKey(MCardCrypto.hex(MCardCrypto.CA_MODULUS)),
     /** false lets Phase 1 and 2 tests send data commands in the clear; the HCE service sets true. */
     var requireSecureSession: Boolean = false,
 ) {

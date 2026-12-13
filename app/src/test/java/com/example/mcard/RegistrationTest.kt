@@ -12,11 +12,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RegistrationTest {
-    private val own = (MCardCrypto.parsePrivateKey(TestPki.CARD_KEY_PEM) as RSAPrivateCrtKey)
+    private val own = (MCardCrypto.parsePrivateKey(GoldenVectors.CARD_KEY_PEM) as RSAPrivateCrtKey)
         .let { KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(it.modulus, it.publicExponent)) }
     private val testCa = MCardCrypto.publicKey(MCardCrypto.hex(TestPki.CA_MODULUS))
     private fun certifies(cert: ByteArray, own: PublicKey, role: Int) = Registration.certifies(cert, own, role, testCa)
-    private val cert = MCardCrypto.hex(TestPki.CARD_CERT)
+    private val cert = MCardCrypto.hex(GoldenVectors.CARD_CERT)
 
     @Test
     fun acceptsCaSignedCertForOwnKeyAndRole() = assertTrue(certifies(cert, own, MCardCrypto.ROLE_CARD))

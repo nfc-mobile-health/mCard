@@ -27,7 +27,8 @@ class Phase3ProtocolTest {
     private val ca = MCardCrypto.publicKey(h(TestPki.CA_MODULUS))
 
     private fun setup(block: ByteArray? = basicInfo): Pair<MCardApduProcessor, TestCad> {
-        val p = MCardApduProcessor(InMemoryCardStore(block), requireSecureSession = true)
+        val creds = h(v.CARD_CERT) to MCardCrypto.parsePrivateKey(v.CARD_KEY_PEM)
+        val p = MCardApduProcessor(InMemoryCardStore(block), { creds }, ca, requireSecureSession = true)
         return p to TestCad(p)
     }
 
@@ -50,7 +51,7 @@ class Phase3ProtocolTest {
         assertArrayEquals(h(v.CMAC_0), MCardCrypto.cmac(h(v.KMAC), msg.copyOf(0)))
         assertArrayEquals(h(v.CMAC_16), MCardCrypto.cmac(h(v.KMAC), msg.copyOf(16)))
         assertArrayEquals(h(v.CMAC_40), MCardCrypto.cmac(h(v.KMAC), msg))
-        val key = MCardCrypto.parsePrivateKey(TestPki.CARD_KEY_PEM)
+        val key = MCardCrypto.parsePrivateKey(GoldenVectors.CARD_KEY_PEM)
         assertArrayEquals(h(v.OAEP_SECRET), MCardCrypto.decryptRsa(h(v.OAEP_TO_CARD), key))
     }
 
@@ -64,7 +65,7 @@ class Phase3ProtocolTest {
 
     @Test
     fun ownCertificateIsValidAndRoleChecked() {
-        val own = h(TestPki.CARD_CERT)
+        val own = h(GoldenVectors.CARD_CERT)
         assertNotNull(MCardCrypto.parseCert(own, ca, MCardCrypto.ROLE_CARD))
         assertNull(MCardCrypto.parseCert(own, ca, MCardCrypto.ROLE_CAD))
         assertNull(MCardCrypto.parseCert(own.copyOf().also { it[529] = (it[529] + 1).toByte() }, ca, MCardCrypto.ROLE_CARD))
@@ -111,7 +112,7 @@ class Phase3ProtocolTest {
     fun badHandshakesEndWith6982AndNoSession() = runBlocking {
         val (p, cad) = setup()
         cad.select()
-        expectSw(0x6982) { cad.handshake(cert = h(TestPki.CARD_CERT)) } // role 02 presented as a CAD
+        expectSw(0x6982) { cad.handshake(cert = h(GoldenVectors.CARD_CERT)) } // role 02 presented as a CAD
         assertFalse(p.sessionOpen)
         expectSw(0x6982) { cad.handshake(cert = h(v.CAD_CERT).also { it[300] = (it[300] + 1).toByte() }) }
         expectSw(0x6982) { cad.handshake(n1Delta = 2) } // wrong N1+1
